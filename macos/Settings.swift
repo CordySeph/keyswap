@@ -1,4 +1,5 @@
 import Cocoa
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 struct SettingsView: View {
@@ -193,7 +194,61 @@ final class SettingsWindowController {
     }
 }
 
+enum DonateMethod: String, CaseIterable, Identifiable {
+    case promptPay = "PromptPay"
+    case eth = "ETH"
+    case bnb = "BNB"
+    case btc = "BTC"
+
+    var id: String { rawValue }
+
+    var address: String? {
+        switch self {
+        case .promptPay: return nil
+        case .eth: return "0x077A974dE5bF89B98d9E6031e20C1AeFfe73e3D5"
+        case .bnb: return "0x077A974dE5bF89B98d9E6031e20C1AeFfe73e3D5"
+        case .btc: return "bc1qg5z9z9cmuye7e8ls7qqc7szurecwxm6xqlg9mk"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .promptPay: return "Scan this Thai QR (PromptPay) to support development."
+        case .eth: return "Ethereum (ERC-20)"
+        case .bnb: return "BNB Smart Chain (BEP-20)"
+        case .btc: return "Bitcoin (Native SegWit)"
+        }
+    }
+}
+
+private func makeQRCode(_ string: String) -> NSImage? {
+    let filter = CIFilter.qrCodeGenerator()
+    filter.message = Data(string.utf8)
+    filter.correctionLevel = "M"
+    guard let output = filter.outputImage else { return nil }
+    let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+    let rep = NSCIImageRep(ciImage: scaled)
+    let img = NSImage(size: rep.size)
+    img.addRepresentation(rep)
+    return img
+}
+
+@MainActor
+final class DonateState: ObservableObject {
+    @Published var method: DonateMethod = .promptPay { didSet { copied = false } }
+    @Published var copied = false
+
+    func copy(_ addr: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(addr, forType: .string)
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.copied = false }
+    }
+}
+
 struct DonateView: View {
+    @ObservedObject var state: DonateState
     let repoURL: String
     let onClose: () -> Void
 
@@ -201,18 +256,49 @@ struct DonateView: View {
         VStack(spacing: 12) {
             Text("Support Keyswap")
                 .font(.headline)
-            Text("Thank you for using Keyswap!\nScan this Thai QR (PromptPay) to support development.")
+
+            Picker("", selection: $state.method) {
+                ForEach(DonateMethod.allCases) { m in
+                    Text(m.rawValue).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            Text(state.method.subtitle)
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
-            if let path = Bundle.main.path(forResource: "donate-qr", ofType: "jpg"),
-               let img = NSImage(contentsOfFile: path) {
+
+            if let addr = state.method.address {
+                if let qr = makeQRCode(addr) {
+                    Image(nsImage: qr)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 200, height: 200)
+                        .padding(10)
+                        .background(Color.white)
+                        .cornerRadius(10)
+                }
+                Text(addr)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .textSelection(.enabled)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 6)
+                Button(state.copied ? "Copied ✓" : "Copy Address") {
+                    state.copy(addr)
+                }
+                .controlSize(.small)
+            } else if let path = Bundle.main.path(forResource: "donate-qr", ofType: "jpg"),
+                      let img = NSImage(contentsOfFile: path) {
                 Image(nsImage: img)
                     .resizable()
                     .scaledToFit()
                     .frame(width: 240, height: 270)
                     .cornerRadius(10)
             }
+
             HStack(spacing: 10) {
                 Button("GitHub") {
                     if let url = URL(string: repoURL) { NSWorkspace.shared.open(url) }
@@ -222,17 +308,18 @@ struct DonateView: View {
             }
         }
         .padding(18)
-        .frame(width: 300)
+        .frame(width: 340)
     }
 }
 
 @MainActor
 final class DonateWindowController {
     private var window: NSWindow?
+    private let state = DonateState()
 
     func show(repoURL: String) {
         if window == nil {
-            let host = NSHostingController(rootView: DonateView(repoURL: repoURL) { [weak self] in
+            let host = NSHostingController(rootView: DonateView(state: state, repoURL: repoURL) { [weak self] in
                 self?.window?.orderOut(nil)
             })
             let w = NSWindow(contentViewController: host)

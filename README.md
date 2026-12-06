@@ -74,11 +74,15 @@ https://github.com/CordySeph/keyswap/issues
 
 ## Support / สนับสนุนผู้พัฒนา
 
-If Keyswap saves you time, you can support its development via Thai QR (PromptPay):
+If Keyswap saves you time, you can support its development via **Thai QR (PromptPay)** or **Crypto**:
 
 <p>
   <img src="assets/donate-qr.jpg" alt="Donate via PromptPay QR" width="240" />
 </p>
+
+- **ETH (ERC-20):** `0x077A974dE5bF89B98d9E6031e20C1AeFfe73e3D5`
+- **BNB (BEP-20):** `0x077A974dE5bF89B98d9E6031e20C1AeFfe73e3D5`
+- **BTC:** `bc1qg5z9z9cmuye7e8ls7qqc7szurecwxm6xqlg9mk`
 
 ---
 
