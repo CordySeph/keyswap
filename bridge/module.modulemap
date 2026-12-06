@@ -1,0 +1,4 @@
+module CKeyswap {
+    header "keyswap.h"
+    export *
+}
