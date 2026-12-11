@@ -784,6 +784,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return Unmanaged.passUnretained(event)
             }
             let s = String(utf16CodeUnits: buf, count: len)
+            if app.typed.last == " " {
+                app.typed.removeAll()
+                app.lastAuto = nil
+            }
             if keyswap_get_mode(app.state) == 0 {
                 app.typed.append(s)
                 if app.typed.count > 500 { app.typed.removeFirst() }
