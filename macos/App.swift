@@ -555,9 +555,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var dir: Int32 = 0
         if forced { dir = isThai(word) ? 2 : 1 }
         else if isMisTypedLatin(word) {
-            // Skip acronyms and anything with digits.
-            if word.unicodeScalars.contains(where: { $0.properties.numericType != nil }) { return false }
-            if word.count <= 5, word == word.uppercased(), word.contains(where: { $0.isLetter }) { return false }
+            // Skip pure numbers/symbols and short all-caps acronyms (digits 4-0 map to Thai ภถุึคตจ).
+            if !word.contains(where: { $0.isLetter }) { return false }
+            if word.count <= 5, word == word.uppercased() { return false }
             dir = 1
         } else if isMisTypedThai(word) {
             // Only trust Thai -> English if the result is a real English word.

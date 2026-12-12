@@ -128,14 +128,11 @@ pub fn suggest_auto_correct(
             KsMode::EnToTh
         }
     } else if is_mistyped_latin(word, layout, lists) {
-        // Skip anything with digits or short all-caps acronyms (e.g. "PDF", "API").
-        if word.chars().any(|c| c.is_numeric()) {
+        // Skip pure numbers/symbols and short all-caps acronyms (digits 4-0 map to Thai ภถุึคตจ).
+        if !word.chars().any(|c| c.is_alphabetic()) {
             return None;
         }
-        if word.len() <= 5
-            && word == word.to_uppercase()
-            && word.chars().any(|c| c.is_alphabetic())
-        {
+        if word.len() <= 5 && word == word.to_uppercase() {
             return None;
         }
         KsMode::EnToTh
@@ -222,6 +219,11 @@ mod tests {
         // "l;ylfu" -> "สวัสดี" on Kedmanee
         let res = suggest_auto_correct("l;ylfu", Layout::Kedmanee, &lists);
         assert_eq!(res, Some(("สวัสดี".to_string(), KsMode::EnToTh)));
+        // "8iy[" -> "ครับ" (uses digit '8' for 'ค')
+        let khrap = suggest_auto_correct("8iy[", Layout::Kedmanee, &lists);
+        assert_eq!(khrap, Some(("ครับ".to_string(), KsMode::EnToTh)));
+        // Pure numbers are still skipped
+        assert_eq!(suggest_auto_correct("12345", Layout::Kedmanee, &lists), None);
     }
 
     #[test]
