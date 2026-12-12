@@ -38,4 +38,10 @@ int keyswap_buf_take_auto_undo(KsState *s, char **out_restored, char **out_origi
 /* Compute minimal edit diff: returns delete_chars and allocates *out_insert. */
 size_t keyswap_compute_diff(const char *old_utf8, const char *new_utf8, char **out_insert);
 
+/* Cross-platform auto-correct suggestion: returns 1 (EN->TH), 2 (TH->EN), or 0 (none). */
+int keyswap_suggest_auto_correct(const KsState *s, const char *word_utf8, char **out_converted);
+
+/* Convert text using cross-platform detection (dir: 1 = EN->TH, 2 = TH->EN, 0 = auto). */
+char *keyswap_convert_text(const KsState *s, const char *text_utf8, int dir);
+
 #endif

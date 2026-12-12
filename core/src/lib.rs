@@ -2,15 +2,18 @@
 //! Thai orthographic validation, tokenization, diffing, and typed buffer management.
 
 pub mod buffer;
+pub mod detect;
 pub mod keymap;
 pub mod text;
 pub mod thai;
+pub mod wordlist;
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 
 pub use buffer::TypedBuffer;
 pub use keymap::Layout;
+pub use wordlist::WordLists;
 
 /// Current mode of the swapper.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -39,6 +42,7 @@ pub struct KsState {
     pub mode: KsMode,
     pub layout: Layout,
     pub buffer: TypedBuffer,
+    pub lists: WordLists,
 }
 
 impl Default for KsState {
@@ -47,6 +51,7 @@ impl Default for KsState {
             mode: KsMode::Off,
             layout: Layout::Kedmanee,
             buffer: TypedBuffer::new(),
+            lists: WordLists::new(),
         }
     }
 }
@@ -238,6 +243,50 @@ pub unsafe extern "C" fn keyswap_compute_diff(
         *out_insert = into_c_string(diff.insert);
     }
     diff.delete_chars
+}
+
+/// Cross-platform auto-correct suggestion for a single word.
+/// Returns direction (1 = EN->TH, 2 = TH->EN) and allocates `*out_converted` if suggested, else 0.
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_suggest_auto_correct(
+    s: *const KsState,
+    word_utf8: *const c_char,
+    out_converted: *mut *mut c_char,
+) -> c_int {
+    let (Some(s), Some(word)) = (s.as_ref(), cstr_to_str(word_utf8)) else {
+        return 0;
+    };
+    let Some((converted, dir)) = detect::suggest_auto_correct(word, s.layout, &s.lists) else {
+        return 0;
+    };
+    if !out_converted.is_null() {
+        *out_converted = into_c_string(converted);
+    }
+    dir as c_int
+}
+
+/// Convert `text_utf8` using cross-platform detection (`dir`: 1 = EN->TH, 2 = TH->EN, 0 = auto).
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_convert_text(
+    s: *const KsState,
+    text_utf8: *const c_char,
+    dir: c_int,
+) -> *mut c_char {
+    let (Some(s), Some(text)) = (s.as_ref(), cstr_to_str(text_utf8)) else {
+        return std::ptr::null_mut();
+    };
+    let resolved = match dir {
+        1 => KsMode::EnToTh,
+        2 => KsMode::ThToEn,
+        _ => {
+            if detect::wants_english(text, s.layout, &s.lists) {
+                KsMode::ThToEn
+            } else {
+                KsMode::EnToTh
+            }
+        }
+    };
+    into_c_string(detect::convert_text(text, s.layout, resolved, &s.lists))
 }
 
 #[cfg(test)]
