@@ -6,7 +6,8 @@ pub mod keymap;
 pub mod text;
 pub mod thai;
 
-use std::os::raw::c_int;
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_int};
 
 pub use buffer::TypedBuffer;
 pub use keymap::Layout;
@@ -121,6 +122,122 @@ pub unsafe extern "C" fn keyswap_map(s: *const KsState, codepoint: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn keyswap_map_dir(dir: c_int, codepoint: u32) -> u32 {
     map_codepoint(Layout::Kedmanee, KsMode::from_c_int(dir), codepoint)
+}
+
+unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    CStr::from_ptr(ptr).to_str().ok()
+}
+
+fn into_c_string(s: String) -> *mut c_char {
+    CString::new(s)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_str_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(CString::from_raw(s));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_is_valid_thai_orthography(utf8: *const c_char) -> bool {
+    cstr_to_str(utf8).map_or(false, thai::is_valid_orthography)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_buf_push(s: *mut KsState, utf8: *const c_char) {
+    if let (Some(s), Some(text)) = (s.as_mut(), cstr_to_str(utf8)) {
+        s.buffer.push(text);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_buf_backspace(s: *mut KsState) {
+    if let Some(s) = s.as_mut() {
+        s.buffer.backspace();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_buf_clear(s: *mut KsState) {
+    if let Some(s) = s.as_mut() {
+        s.buffer.clear();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_buf_len(s: *const KsState) -> usize {
+    s.as_ref().map_or(0, |s| s.buffer.len())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_buf_text(s: *const KsState) -> *mut c_char {
+    match s.as_ref() {
+        Some(s) => into_c_string(s.buffer.text()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_buf_replace(s: *mut KsState, utf8: *const c_char) {
+    if let (Some(s), Some(text)) = (s.as_mut(), cstr_to_str(utf8)) {
+        s.buffer.replace_with(text);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_buf_record_auto(
+    s: *mut KsState,
+    original: *const c_char,
+    converted: *const c_char,
+    dir: c_int,
+) {
+    if let (Some(s), Some(orig), Some(conv)) =
+        (s.as_mut(), cstr_to_str(original), cstr_to_str(converted))
+    {
+        s.buffer
+            .record_auto_correct(orig.to_string(), conv.to_string(), KsMode::from_c_int(dir));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_buf_take_auto_undo(
+    s: *mut KsState,
+    out_restored: *mut *mut c_char,
+    out_original: *mut *mut c_char,
+) -> c_int {
+    let Some(s) = s.as_mut() else { return 0 };
+    let Some((restored, original, revert_mode)) = s.buffer.take_auto_undo() else {
+        return 0;
+    };
+    if !out_restored.is_null() {
+        *out_restored = into_c_string(restored);
+    }
+    if !out_original.is_null() {
+        *out_original = into_c_string(original);
+    }
+    revert_mode as c_int
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn keyswap_compute_diff(
+    old_utf8: *const c_char,
+    new_utf8: *const c_char,
+    out_insert: *mut *mut c_char,
+) -> usize {
+    let (Some(old), Some(new)) = (cstr_to_str(old_utf8), cstr_to_str(new_utf8)) else {
+        return 0;
+    };
+    let diff = text::compute_diff(old, new);
+    if !out_insert.is_null() {
+        *out_insert = into_c_string(diff.insert);
+    }
+    diff.delete_chars
 }
 
 #[cfg(test)]

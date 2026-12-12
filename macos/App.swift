@@ -121,8 +121,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let state = keyswap_new()
     var statusItem: NSStatusItem!
     var tap: CFMachPort?
-    /// One entry per recent keystroke (the characters it produced), for Shift+Backspace fixing.
-    var typed: [String] = []
     static let marker: Int64 = 0x4B53 // tags our own synthetic events
     static let repoURL = "https://github.com/CordySeph/keyswap"
     let layouts = LayoutMap()
@@ -131,8 +129,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var autoMode: Bool { didSet { defaults.set(autoMode, forKey: "auto") } }
     var latinID: String { didSet { defaults.set(latinID, forKey: "latinID") } }
     var thaiID: String { didSet { defaults.set(thaiID, forKey: "thaiID") } }
-    /// The last automatic correction, so Shift+Backspace right after it can undo it exactly.
-    var lastAuto: (original: String, converted: String, dir: Int32)?
     var autoItem: NSMenuItem!
     var enabledItem: NSMenuItem!
     var latinMenu: NSMenu!
@@ -170,6 +166,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         s.unicodeScalars.contains { (0x0E00...0x0E7F).contains($0.value) }
     }
 
+    // MARK: - Rust Core Buffer & Diff Helpers
+
+    func bufPush(_ s: String) { keyswap_buf_push(state, s) }
+    func bufBackspace() { keyswap_buf_backspace(state) }
+    func bufClear() { keyswap_buf_clear(state) }
+    func bufLen() -> Int { Int(keyswap_buf_len(state)) }
+    func bufReplace(_ s: String) { keyswap_buf_replace(state, s) }
+
+    func bufText() -> String {
+        guard let ptr = keyswap_buf_text(state) else { return "" }
+        defer { keyswap_str_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    func bufRecordAuto(original: String, converted: String, dir: Int32) {
+        keyswap_buf_record_auto(state, original, converted, dir)
+    }
+
+    func bufTakeAutoUndo() -> (restored: String, original: String, revertDir: Int32)? {
+        var restoredPtr: UnsafeMutablePointer<CChar>?
+        var originalPtr: UnsafeMutablePointer<CChar>?
+        let dir = keyswap_buf_take_auto_undo(state, &restoredPtr, &originalPtr)
+        defer {
+            if let p = restoredPtr { keyswap_str_free(p) }
+            if let p = originalPtr { keyswap_str_free(p) }
+        }
+        guard dir != 0, let rp = restoredPtr, let op = originalPtr else { return nil }
+        return (String(cString: rp), String(cString: op), dir)
+    }
+
+    func computeDiff(old: String, new: String) -> (deleteCount: Int, insertText: String) {
+        var insertPtr: UnsafeMutablePointer<CChar>?
+        let del = keyswap_compute_diff(old, new, &insertPtr)
+        defer { if let p = insertPtr { keyswap_str_free(p) } }
+        let ins = insertPtr.map { String(cString: $0) } ?? ""
+        return (Int(del), ins)
+    }
+
     // MARK: - Word-level language detection
 
     /// A run of plain letters (>= 3) that the English spell checker accepts is a real English word.
@@ -181,16 +215,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return r.location == NSNotFound
     }
 
-    /// Does this string look like real Thai? Uses macOS's Thai word segmenter: gibberish falls
-    /// apart into single characters, real words stay in chunks of 2+. Also rejects words that
-    /// start with a vowel/tone mark, which Thai spelling never allows.
+    /// Does this string look like real Thai? First runs pure-Rust orthographic rules,
+    /// then macOS's Thai word segmenter: gibberish falls apart into single characters,
+    /// real words stay in chunks of 2+.
     func looksLikeThai(_ w: String) -> Bool {
-        // Strip leading/trailing punctuation or digits so "ทดสอบ." or "(ไทย)" still counts as valid Thai.
+        guard keyswap_is_valid_thai_orthography(w) else { return false }
         let trimmed = w.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.decimalDigits).union(.symbols))
-        let scalars = Array(trimmed.unicodeScalars)
-        guard let first = scalars.first, scalars.allSatisfy({ (0x0E00...0x0E7F).contains($0.value) }) else { return false }
-        let v = first.value
-        if v == 0x0E31 || (0x0E34...0x0E3A).contains(v) || (0x0E47...0x0E4E).contains(v) { return false }
         let ns = trimmed as NSString
         let tok = CFStringTokenizerCreate(nil, trimmed as CFString, CFRangeMake(0, ns.length),
                                           kCFStringTokenizerUnitWord, CFLocaleCreate(nil, CFLocaleIdentifier("th" as CFString)))
@@ -285,7 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleEnabled(_ item: NSMenuItem) {
         enabled.toggle()
-        typed.removeAll()
+        bufClear()
         refreshUI()
     }
 
@@ -409,7 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         p.setString(translated, forType: .string)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                             self.post(keyCode: 9, flags: .maskCommand) // Cmd+V
-                            self.typed.removeAll()
+                            self.bufClear()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                 let p2 = NSPasteboard.general
                                 p2.clearContents()
@@ -455,7 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pb.clearContents()
             pb.setString(converted, forType: .string)
             post(keyCode: 9, flags: .maskCommand) // Cmd+V
-            typed.removeAll()
+            bufClear()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
                 selectInputSource(thai: !toEnglish)
                 pb.clearContents()
@@ -479,31 +509,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Replace the last typed text with its other-language equivalent and flip the keyboard layout.
     func fixLastTyped() {
-        let text = typed.joined()
-        NSLog("keyswap: fix %d keys: %@", typed.count, text)
+        let text = bufText()
+        NSLog("keyswap: fix %d keys: %@", bufLen(), text)
         var toEnglish = wantsEnglish(text)
         var converted = convert(text, dir: toEnglish ? 2 : 1)
-        if let la = lastAuto, text.hasSuffix(la.converted + " ") {
+        if let undo = bufTakeAutoUndo() {
             // Undo an automatic correction exactly, and remember the word so it isn't corrected again.
-            converted = String(text.dropLast(la.converted.count + 1)) + la.original + " "
-            toEnglish = la.dir == 1
-            lists.addNever(la.original)
+            converted = undo.restored
+            toEnglish = undo.revertDir == 2
+            lists.addNever(undo.original)
         }
-        lastAuto = nil
-        let oldScalars = Array(text.unicodeScalars)
-        let newScalars = Array(converted.unicodeScalars)
-        var prefix = 0
-        while prefix < oldScalars.count && prefix < newScalars.count && oldScalars[prefix] == newScalars[prefix] {
-            prefix += 1
-        }
-        let deleteCount = oldScalars.count - prefix
-        let insertText = String(String.UnicodeScalarView(newScalars[prefix...]))
-        guard deleteCount > 0 || !insertText.isEmpty else { return }
-        for _ in 0..<deleteCount { post(keyCode: 51) }
-        typed = newScalars.map { String($0) }
+        let diff = computeDiff(old: text, new: converted)
+        guard diff.deleteCount > 0 || !diff.insertText.isEmpty else { return }
+        for _ in 0..<diff.deleteCount { post(keyCode: 51) }
+        bufReplace(converted)
         // Brief pause after Backspaces so target apps finish deleting before receiving the replacement text.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [self] in
-            let units = Array(insertText.utf16)
+            let units = Array(diff.insertText.utf16)
             var i = 0
             while i < units.count {
                 let end = min(i + 16, units.count)
@@ -523,10 +545,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let bid = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, excludedApps.contains(bid) {
             return false
         }
-        guard let spaceIdx = typed.lastIndex(of: " ").map({ $0 + 1 }) ?? Optional(0) else { return false }
-        let entries = Array(typed[spaceIdx...])
-        let word = entries.joined()
-        guard word.unicodeScalars.count >= 3, entries.count == word.unicodeScalars.count else { return false }
+        let word = bufText()
+        let entryCount = bufLen()
+        guard word.unicodeScalars.count >= 3, entryCount == word.unicodeScalars.count else { return false }
         let lower = word.lowercased()
         if word.contains("@") || lower.contains("http") || lower.contains("www") { return false }
         if lists.never.contains(word) { return false }
@@ -546,11 +567,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard dir != 0 else { return false }
         let converted = String(convertWord(word, dir: dir))
         guard converted != word else { return false }
-        NSLog("keyswap: auto-correct %d keys", entries.count)
-        for _ in 0..<entries.count { post(keyCode: 51) }
-        typed.removeSubrange(spaceIdx...)
-        typed.append(contentsOf: (converted + " ").unicodeScalars.map { String($0) })
-        lastAuto = (word, converted, dir)
+        NSLog("keyswap: auto-correct %d keys", entryCount)
+        for _ in 0..<entryCount { post(keyCode: 51) }
+        bufRecordAuto(original: word, converted: converted, dir: dir)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [self] in
             let units = Array((converted + " ").utf16)
             var i = 0
@@ -660,7 +679,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             CGEvent.tapEnable(tap: tap!, enable: false)
             CFMachPortInvalidate(tap!)
             tap = nil
-            typed.removeAll()
+            bufClear()
             if wasTrusted && beepOnRevoke { NSSound.beep() }
         }
         wasTrusted = trusted
@@ -734,7 +753,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return Unmanaged.passUnretained(event)
             }
             if type != .keyDown {
-                app.typed.removeAll() // mouse click: cursor moved
+                app.bufClear() // mouse click: cursor moved
                 return Unmanaged.passUnretained(event)
             }
             if event.getIntegerValueField(.eventSourceUserData) == AppDelegate.marker {
@@ -759,17 +778,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             }
             if flags.contains(.maskCommand) || flags.contains(.maskControl) || flags.contains(.maskAlternate) {
-                app.typed.removeAll()
+                app.bufClear()
                 return Unmanaged.passUnretained(event)
             }
             if keyCode == 51 { // Backspace
-                NSLog("keyswap: backspace shift=%d buffered=%d", flags.contains(.maskShift) ? 1 : 0, app.typed.count)
+                NSLog("keyswap: backspace shift=%d buffered=%d", flags.contains(.maskShift) ? 1 : 0, app.bufLen())
                 if flags.contains(.maskShift) {
-                    if app.typed.isEmpty { return Unmanaged.passUnretained(event) }
+                    if app.bufLen() == 0 { return Unmanaged.passUnretained(event) }
                     app.fixLastTyped()
                     return nil // swallow
                 }
-                if !app.typed.isEmpty { app.typed.removeLast() }
+                app.bufBackspace()
                 return Unmanaged.passUnretained(event)
             }
             if keyCode == 49, app.autoMode, keyswap_get_mode(app.state) == 0, app.autoCorrect() {
@@ -780,24 +799,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var buf = [UniChar](repeating: 0, count: 8)
             event.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &len, unicodeString: &buf)
             guard len > 0, buf[0] >= 0x20, !(0xF700...0xF8FF).contains(buf[0]) else {
-                app.typed.removeAll() // return/tab/arrows/etc.
+                app.bufClear() // return/tab/arrows/etc.
                 return Unmanaged.passUnretained(event)
             }
             let s = String(utf16CodeUnits: buf, count: len)
-            if app.typed.last == " " {
-                app.typed.removeAll()
-                app.lastAuto = nil
-            }
             if keyswap_get_mode(app.state) == 0 {
-                app.typed.append(s)
-                if app.typed.count > 500 { app.typed.removeFirst() }
+                app.bufPush(s)
                 return Unmanaged.passUnretained(event)
             }
             let mapped = String(String.UnicodeScalarView(s.unicodeScalars.compactMap {
                 Unicode.Scalar(app.layouts.map(dir: keyswap_get_mode(app.state), $0.value))
             }))
-            app.typed.append(mapped)
-            if app.typed.count > 500 { app.typed.removeFirst() }
+            app.bufPush(mapped)
             var out = Array(mapped.utf16)
             event.keyboardSetUnicodeString(stringLength: out.count, unicodeString: &out)
             return Unmanaged.passUnretained(event)
