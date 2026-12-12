@@ -5,3 +5,17 @@ version = 4
 [[package]]
 name = "keyswap_core"
 version = "0.1.0"
+
+[[package]]
+name = "keyswap_linux"
+version = "0.1.0"
+dependencies = [
+ "keyswap_core",
+]
+
+[[package]]
+name = "keyswap_windows"
+version = "0.1.0"
+dependencies = [
+ "keyswap_core",
+]

@@ -1,0 +1,15 @@
+[package]
+name = "keyswap_linux"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "keyswap-linux"
+path = "src/main.rs"
+
+[dependencies]
+keyswap_core = { path = "../core" }
+
+# Uncomment when building the native Linux input daemon:
+# [target.'cfg(target_os = "linux")'.dependencies]
+# evdev = "0.12"
