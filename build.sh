@@ -28,7 +28,11 @@ if [[ -f "assets/donate-qr.jpg" ]]; then
   cp "assets/donate-qr.jpg" "$APP/Contents/Resources/donate-qr.jpg"
 fi
 
-cat > "$APP/Contents/Info.plist" <<'EOF'
+# Derive version automatically from the latest git tag (e.g. 1.1.0) and commit count.
+APP_VERSION="${APP_VERSION:-$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo '1.0.0')}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo '1')}"
+
+cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -38,8 +42,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleName</key><string>Keyswap</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>2</string>
-  <key>CFBundleShortVersionString</key><string>1.1.0</string>
+  <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
+  <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
   <key>NSHumanReadableCopyright</key><string>Keyswap</string>
   <key>LSUIElement</key><true/>
 </dict>
